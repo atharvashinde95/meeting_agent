@@ -9,44 +9,37 @@ from llm import get_llm
 llm = get_llm()
 
 
-# ── Tool 1 ───────────────────────────────────────────────────────
-@tool(handle_tool_error=True)
+# ── Tool 1: Analyze Meeting ───────────────────────────────────────
+@tool
 def analyze_meeting(
     transcript: str,
     state: Annotated[dict, InjectedState],
     config: RunnableConfig,
 ) -> str:
-    """
-    Analyze a meeting transcript and extract summary, action items,
+    """Analyze the meeting transcript and extract summary, action items,
     decisions, and key discussion points.
 
     Args:
         transcript: The raw meeting transcript text to analyze.
     """
-
     # runtime.state — skip if already processed this session
     if state.get("processed"):
-        return "Transcript already analyzed in this session. Skipping."
+        return "Transcript already analyzed in this session."
 
-    # runtime.context — read immutable config passed at invocation
+    # runtime.context
     ctx     = config.get("configurable", {})
     team    = ctx.get("team", "General")
     project = ctx.get("project", "Unknown")
 
-    # handle_tool_error=True catches this exception and passes it
-    # back to the agent as an observation instead of crashing
     if len(transcript.strip()) < 50:
-        raise ValueError(
-            "Transcript too short to analyze. Please provide a complete meeting transcript."
-        )
+        return "Transcript too short to analyze."
 
-    # runtime.stream_writer — push live progress during tool execution
+    # runtime.stream_writer
     writer = get_stream_writer()
-    writer(f"🔍 Analyzing transcript for {team} team on {project}...\n")
+    writer(f"🔍 Analyzing transcript for {team} / {project}...\n")
 
-    prompt = f"""Analyze this meeting transcript for the {team} team working on project: {project}.
+    prompt = f"""Analyze this meeting transcript for team {team}, project {project}:
 
-Transcript:
 {transcript}
 
 Return ONLY a valid JSON object with these exact keys:
@@ -58,35 +51,31 @@ Return ONLY a valid JSON object with these exact keys:
 Return JSON only. No explanation. No markdown."""
 
     response = llm.invoke(prompt)
-
     writer("✅ Analysis complete.\n")
     return response.content
 
 
-# ── Tool 2 ───────────────────────────────────────────────────────
-@tool(handle_tool_error=True)
+# ── Tool 2: Assign Owners ─────────────────────────────────────────
+@tool
 def assign_owners(
     action_items: str,
     config: RunnableConfig,
 ) -> str:
-    """
-    Assign owners and priority to each action item based on names
+    """Assign owners and priority to each action item based on names
     and context mentioned in the meeting.
 
     Args:
         action_items: JSON list of action items extracted from the transcript.
     """
-
     # runtime.context
     ctx  = config.get("configurable", {})
     team = ctx.get("team", "General")
 
-    if not action_items or action_items.strip() == "[]":
-        raise ValueError("No action items provided to assign owners to.")
+    if not action_items.strip():
+        return "No action items provided."
 
-    prompt = f"""Assign owners to these action items from a {team} team meeting.
+    prompt = f"""Assign owners to these action items from team {team}:
 
-Action Items:
 {action_items}
 
 Return ONLY a valid JSON list. Each item must have:
@@ -94,25 +83,22 @@ Return ONLY a valid JSON list. Each item must have:
 
 JSON only. No explanation. No markdown."""
 
-    response = llm.invoke(prompt)
-    return response.content
+    return llm.invoke(prompt).content
 
 
-# ── Tool 3 ───────────────────────────────────────────────────────
+# ── Tool 3: Persist Results ───────────────────────────────────────
 @tool
 def persist_results(
     final_summary: str,
     store: Annotated[Any, InjectedStore],
     config: RunnableConfig,
 ) -> Command:
-    """
-    Save the complete meeting analysis to persistent long-term memory.
+    """Save the complete meeting analysis to persistent long-term memory.
     Always call this as the final step after assign_owners.
 
     Args:
         final_summary: The complete analysis string to persist.
     """
-
     # runtime.context
     ctx       = config.get("configurable", {})
     project   = ctx.get("project", "general")
@@ -120,14 +106,19 @@ def persist_results(
 
     # runtime.store — persist across sessions
     namespace = ("meetings", project)
-    store.put(namespace, thread_id, {
-        "analysis": final_summary,
-        "project":  project,
-        "thread":   thread_id,
-    })
+    store.put(
+        namespace,
+        thread_id,
+        {
+            "analysis": final_summary,
+            "project":  project,
+            "thread":   thread_id,
+        },
+    )
 
-    # Command — signals state update back to the graph
-    # Sets processed=True and stored=True in MeetingAgentState
+    # Command — signals state update back to graph.
+    # LangGraph automatically handles wrapping this in a ToolMessage.
+    # You do NOT manually create ToolMessage or access tool_call_id here.
     return Command(update={
         "processed": True,
         "stored":    True,
