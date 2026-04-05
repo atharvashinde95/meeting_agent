@@ -1,8 +1,9 @@
 from langchain_core.tools import tool
-from langgraph.prebuilt import InjectedState, InjectedStore
+from langgraph.prebuilt import InjectedState, ToolRuntime
 from langgraph.types import Command
 from langgraph.config import get_stream_writer
 from langchain_core.runnables import RunnableConfig
+from langchain_core.messages import ToolMessage
 from typing import Annotated, Any
 from llm import get_llm
 
@@ -67,7 +68,6 @@ def assign_owners(
     Args:
         action_items: JSON list of action items extracted from the transcript.
     """
-    # runtime.context
     ctx  = config.get("configurable", {})
     team = ctx.get("team", "General")
 
@@ -90,7 +90,7 @@ JSON only. No explanation. No markdown."""
 @tool
 def persist_results(
     final_summary: str,
-    store: Annotated[Any, InjectedStore],
+    runtime: ToolRuntime,
     config: RunnableConfig,
 ) -> Command:
     """Save the complete meeting analysis to persistent long-term memory.
@@ -104,9 +104,9 @@ def persist_results(
     project   = ctx.get("project", "general")
     thread_id = ctx.get("thread_id", "default")
 
-    # runtime.store — persist across sessions
+    # runtime.store — accessed via ToolRuntime, persists across sessions
     namespace = ("meetings", project)
-    store.put(
+    runtime.store.put(
         namespace,
         thread_id,
         {
@@ -116,10 +116,16 @@ def persist_results(
         },
     )
 
-    # Command — signals state update back to graph.
-    # LangGraph automatically handles wrapping this in a ToolMessage.
-    # You do NOT manually create ToolMessage or access tool_call_id here.
+    # Command — must include a ToolMessage with tool_call_id.
+    # ToolRuntime gives us tool_call_id directly — this is the correct
+    # approach in langgraph 1.1.6. No config key hacking needed.
     return Command(update={
+        "messages": [
+            ToolMessage(
+                content="✅ Results persisted successfully.",
+                tool_call_id=runtime.tool_call_id,
+            )
+        ],
         "processed": True,
         "stored":    True,
     })
